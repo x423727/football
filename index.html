@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ผลบอลและราคาต่อรอง</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom font for Thai and good readability */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=Noto+Sans+Thai:wght@100..900&display=swap');
+        body {
+            font-family: 'Noto Sans Thai', 'Inter', sans-serif;
+            background-color: #0f172a; /* Slate-900 dark background */
+            color: #e2e8f0; /* Text color */
+        }
+        .match-card {
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.08);
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        .match-card:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 10px 15px rgba(0, 0, 0, 0.2), 0 4px 6px rgba(0, 0, 0, 0.1);
+        }
+        /* Spinner styles */
+        .spinner {
+            border: 4px solid rgba(255, 255, 255, 0.3);
+            border-top: 4px solid #3b82f6; /* Blue-500 */
+            border-radius: 50%;
+            width: 24px;
+            height: 24px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-8 min-h-screen">
+
+    <div class="max-w-4xl mx-auto">
+        <!-- Header -->
+        <header class="text-center py-6 mb-8 bg-slate-800 rounded-xl shadow-2xl">
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
+                ⚽ ผลบอลสดและราคาต่อรอง ⚽
+            </h1>
+            <p class="mt-2 text-green-400">ข้อมูลดึงตรงจากไฟล์และ Gemini API และจะ **อัปเดตอัตโนมัติทุก 30 วินาที**</p>
+            <div class="flex items-center justify-center mt-3 space-x-4">
+                 <button id="refreshButton"
+                    class="px-4 py-2 bg-blue-600 text-white text-sm font-semibold rounded-lg hover:bg-blue-700 transition duration-200 shadow-md flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed">
+                    <!-- Standard Refresh Icon (Heroicons/Tailwind compatible path) -->
+                    <svg id="refreshIcon" class="w-4 h-4 mr-1 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h5M20 20v-5h-5m0 5l4-4m-4-4a8 8 0 110-8 8 8 0 010 8z"></path></svg>
+                    <span id="buttonText">อัปเดตข้อมูลทันที</span>
+                </button>
+                <span id="lastUpdated" class="text-sm text-slate-400">อัปเดต: -</span>
+            </div>
+        </header>
+
+        <!-- Result Container -->
+        <div id="resultsContainer" class="grid grid-cols-1 gap-6">
+            <div id="loadingMessage" class="text-center p-10 bg-slate-800 text-slate-400 rounded-xl flex flex-col items-center">
+                <div class="spinner mb-4"></div>
+                <p class="text-xl font-medium">กำลังดึงข้อมูลล่าสุดจาก Google Sheet...</p>
+            </div>
+        </div>
+
+        <!-- Error Message Box -->
+        <div id="errorBox" class="hidden mt-8 p-4 bg-red-800 text-white rounded-lg shadow-lg" role="alert">
+            <p class="font-bold">เกิดข้อผิดพลาด:</p>
+            <p id="errorMessage" class="text-sm"></p>
+        </div>
+        
+    </div>
+
+    <script>
+        // --- Configuration ---
+        // CSV_URL points to the published CSV format of your Google Sheet
+        const CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRQdX-H1l0wlEISkCE6uqtLm0u-kGHmrak0sJxFdGAeBd1ycskJuOnjeIikL1Eo50h3JOjesLD1YAu5/pub?output=csv';
+        const REFRESH_INTERVAL_MS = 30000; // 30 seconds
+
+        // --- DOM Elements ---
+        const resultsContainer = document.getElementById('resultsContainer');
+        const errorBox = document.getElementById('errorBox');
+        const errorMessage = document.getElementById('errorMessage');
+        const loadingMessage = document.getElementById('loadingMessage');
+        const refreshButton = document.getElementById('refreshButton');
+        const refreshIcon = document.getElementById('refreshIcon');
+        const buttonText = document.getElementById('buttonText');
+        const lastUpdated = document.getElementById('lastUpdated');
+
+        let isFetching = false;
+        let refreshTimer;
+
+        /**
+         * Utility function to display an error.
+         * @param {string} message - The error message.
+         */
+        function displayError(message) {
+            errorMessage.textContent = message;
+            errorBox.classList.remove('hidden');
+            // Hide loading message if an error occurs during fetch
+            loadingMessage.classList.add('hidden');
+        }
+
+        /**
+         * Sets loading state for the button and message.
+         * @param {boolean} isLoading
+         * @param {boolean} isManual - True if triggered by button click (shows initial loading message)
+         */
+        function setLoading(isLoading, isManual = false) {
+            isFetching = isLoading;
+            refreshButton.disabled = isLoading;
+            if (isLoading) {
+                // Only show the big central loading message on initial load or manual refresh
+                if (isManual || resultsContainer.children.length === 0) {
+                     loadingMessage.classList.remove('hidden');
+                }
+                refreshIcon.classList.add('animate-spin');
+                buttonText.textContent = 'กำลังดึงข้อมูล...';
+            } else {
+                loadingMessage.classList.add('hidden');
+                refreshIcon.classList.remove('animate-spin');
+                buttonText.textContent = 'อัปเดตข้อมูลทันที';
+                lastUpdated.textContent = `อัปเดต: ${new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+                errorBox.classList.add('hidden');
+            }
+        }
+
+        /**
+         * Renders the match data using dynamic card layout.
+         * @param {Array<Object>} matches - Array of match objects.
+         */
+        function renderMatches(matches) {
+            resultsContainer.innerHTML = ''; 
+
+            if (!matches || matches.length === 0) {
+                resultsContainer.innerHTML = `
+                    <div class="text-center p-10 bg-slate-800 text-yellow-400 rounded-xl">
+                        <p class="text-xl font-medium">ไม่พบข้อมูลแมตช์ที่ใช้งานได้ใน Google Sheet</p>
+                    </div>
+                `;
+                return;
+            }
+
+            matches.forEach(match => {
+                // Ensure correct mapping based on the CSV headers inferred from the data snippet
+                const { Time, Home, Away, Score, Column5, Column6, Column7, Column8, Result } = match;
+
+                const homeTeam = Home ? Home.replace(/\*/g, '').trim() : '-';
+                const awayTeam = Away ? Away.replace(/\*/g, '').trim() : '-';
+                // Take only the HH:MM part of the time
+                const matchTime = Time && Time.length >= 5 ? Time.substring(0, 5) : '-'; 
+                const scoreDisplay = Score && Score !== '-' ? Score : '0 - 0';
+                const homeOdd = Column5 || '-';
+                const drawOdd = Column6 || '-';
+                const awayOdd = Column7 || '-';
+                const leagueName = Column8 || 'ลีกไม่ทราบชื่อ';
+
+                // Skip entries that don't have basic team info
+                if (homeTeam === '-' || awayTeam === '-') return;
+
+                let statusClass, statusText, iconSvg, borderClass, scoreTextColor;
+                
+                // Status Logic
+                const isFinished = Score && Score.match(/\d+/) && (Result === 'True' || Result === 'False');
+                const isScheduled = matchTime !== '-' && (Score === '-' || Score === '0 - 0');
+                
+                if (isFinished) {
+                    statusClass = 'bg-green-600 text-white';
+                    iconSvg = `<svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>`;
+                    statusText = 'จบการแข่งขัน';
+                    borderClass = 'border-green-500';
+                    scoreTextColor = 'text-green-400';
+                } else if (isScheduled) {
+                    statusClass = 'bg-blue-600 text-white';
+                    iconSvg = `<svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>`;
+                    statusText = matchTime + ' น.';
+                    borderClass = 'border-blue-500';
+                    scoreTextColor = 'text-blue-400';
+                } else {
+                    // Live match
+                    statusClass = 'bg-red-600 text-white animate-pulse';
+                    iconSvg = `<svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.873v4.254a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>`;
+                    statusText = 'Live';
+                    borderClass = 'border-red-500';
+                    scoreTextColor = 'text-red-400';
+                }
+
+                const cardHtml = `
+                    <div class="match-card bg-slate-700 p-5 rounded-xl border-l-4 ${borderClass} shadow-xl">
+                        <div class="flex justify-between items-center mb-4 border-b border-slate-600 pb-2">
+                            <h2 class="text-lg font-bold text-blue-300">${leagueName}</h2>
+                            <div class="text-xs font-semibold px-3 py-1 rounded-full ${statusClass} flex items-center">
+                                ${iconSvg}
+                                <span>${statusText}</span>
+                            </div>
+                        </div>
+                        <div class="flex items-center justify-between text-white my-3">
+                            <div class="flex flex-col items-start w-2/5">
+                                <span class="font-bold text-xl text-left">${homeTeam}</span>
+                                <span class="text-sm text-slate-400">ทีมเหย้า</span>
+                            </div>
+                            <div class="w-1/5 text-center flex flex-col items-center">
+                                <span class="text-4xl font-extrabold ${scoreTextColor}">${scoreDisplay}</span>
+                                <span class="text-xs text-slate-400 mt-1">ผลการแข่งขัน</span>
+                            </div>
+                            <div class="flex flex-col items-end w-2/5">
+                                <span class="font-bold text-xl text-right">${awayTeam}</span>
+                                <span class="text-sm text-slate-400">ทีมเยือน</span>
+                            </div>
+                        </div>
+                        <div class="mt-5 pt-3 border-t border-slate-600">
+                            <h3 class="text-sm font-semibold text-slate-300 mb-2">ราคาต่อรอง (1X2)</h3>
+                            <div class="grid grid-cols-3 gap-3 text-center">
+                                <div class="p-2 rounded-lg bg-slate-600 hover:bg-slate-500 transition duration-150">
+                                    <p class="text-xs text-slate-400">เจ้าบ้าน (1)</p>
+                                    <p class="text-lg font-mono font-bold ${homeOdd === '-' || !homeOdd ? 'text-slate-400' : 'text-white'}">${homeOdd}</p>
+                                </div>
+                                <div class="p-2 rounded-lg bg-slate-600 hover:bg-slate-500 transition duration-150">
+                                    <p class="text-xs text-slate-400">เสมอ (X)</p>
+                                    <p class="text-lg font-mono font-bold ${drawOdd === '-' || !drawOdd ? 'text-slate-400' : 'text-white'}">${drawOdd}</p>
+                                </div>
+                                <div class="p-2 rounded-lg bg-slate-600 hover:bg-slate-500 transition duration-150">
+                                    <p class="text-xs text-slate-400">ทีมเยือน (2)</p>
+                                    <p class="text-lg font-mono font-bold ${awayOdd === '-' || !awayOdd ? 'text-slate-400' : 'text-white'}">${awayOdd}</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                resultsContainer.innerHTML += cardHtml;
+            });
+            
+             // Re-hide the loading spinner from the center if data is successfully loaded
+            loadingMessage.classList.add('hidden');
+        }
+
+        /**
+         * Parses CSV string into an array of objects.
+         * @param {string} csvString - The raw CSV data.
+         * @returns {Array<Object>} Array of match data objects.
+         */
+        function parseCSV(csvString) {
+            const lines = csvString.split('\n').map(line => line.trim()).filter(line => line.length > 0);
+            if (lines.length < 2) return [];
+
+            // Simple header extraction assuming no commas within header names
+            const headers = lines[0].split(',').map(h => h.trim());
+            const data = [];
+
+            for (let i = 1; i < lines.length; i++) {
+                // A very basic split by comma, works if no cells contain escaped commas
+                const values = lines[i].split(',');
+                if (values.length >= headers.length) { 
+                    const obj = {};
+                    headers.forEach((header, index) => {
+                        obj[header] = values[index] ? values[index].trim() : ''; 
+                    });
+                    data.push(obj);
+                }
+            }
+            return data;
+        }
+
+        /**
+         * Fetches CSV data from the external URL with retries and exponential backoff.
+         * @param {boolean} isManualTrigger - True if triggered by button click.
+         * @param {number} attempt - Current retry attempt.
+         */
+        async function fetchExternalCSV(isManualTrigger = false, attempt = 0) {
+            if (isFetching && attempt === 0) return; // Prevent concurrent fetch on non-retry
+            if (attempt === 0) setLoading(true, isManualTrigger);
+            
+            try {
+                const response = await fetch(CSV_URL, { cache: 'no-store' }); // Disable cache for fresh data
+
+                if (!response.ok) {
+                    // Throw error to trigger catch block for retries
+                    throw new Error(`HTTP Status: ${response.status} (${response.statusText})`);
+                }
+
+                const csvText = await response.text();
+                const parsedData = parseCSV(csvText);
+
+                const filteredData = parsedData.filter(match => {
+                    const home = match['Home'] || '';
+                    const away = match['Away'] || '';
+                    return home.length > 1 && away.length > 1; // Filter out empty rows
+                });
+
+                renderMatches(filteredData);
+                
+                // Success path
+            } catch (e) {
+                console.error(`External Fetch Error (Attempt ${attempt + 1}):`, e);
+                const MAX_ATTEMPTS = 3;
+                if (attempt < MAX_ATTEMPTS - 1) {
+                    // Calculate exponential backoff delay (1s, 2s, 4s)
+                    const delay = Math.pow(2, attempt) * 1000;
+                    // Note: No need to log retries as errors to the console per instructions
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    await fetchExternalCSV(isManualTrigger, attempt + 1); // Retry
+                    return; // Stop execution here to avoid final reporting
+                } else {
+                    // Final failure after max attempts
+                    displayError(`ไม่สามารถดึงข้อมูลล่าสุดจาก Google Sheet ได้หลังจากการลอง ${MAX_ATTEMPTS} ครั้ง: ${e.message}`);
+                }
+            } finally {
+                // Only run finally block for the initial call (attempt 0) or the final retry result
+                if (attempt === 0) {
+                    setLoading(false);
+                    startAutoRefresh(); 
+                }
+            }
+        }
+
+        /**
+         * Starts the auto-refresh timer.
+         */
+        function startAutoRefresh() {
+            // Clear existing timer to prevent duplicates
+            if (refreshTimer) {
+                clearInterval(refreshTimer);
+            }
+            // Set new interval
+            refreshTimer = setInterval(() => {
+                // Fetch data without showing the main loading screen (non-manual trigger)
+                fetchExternalCSV(false); 
+            }, REFRESH_INTERVAL_MS);
+        }
+
+        // --- Event Listeners and Initial Load ---
+        refreshButton.addEventListener('click', () => fetchExternalCSV(true));
+
+        // Initial load and start the auto-refresh loop
+        document.addEventListener('DOMContentLoaded', () => {
+            fetchExternalCSV(true); // Load immediately on start (manual=true to show initial loading screen)
+        });
+    </script>
+</body>
+</html>
